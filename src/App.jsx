@@ -2,13 +2,30 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Area, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ComposedChart } from "recharts";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
+// Twelve Data symbols — data akurat sesuai TradingView / Investing.com
+// Daftar symbol: https://twelvedata.com/commodities
 const COMMODITIES = {
-  XAU:         { name:"Emas",     en:"Gold",        symbol:"XAU/USD", color:"#F59E0B", type:"forex",       unit:"troy oz", base:2350 },
-  XAG:         { name:"Perak",    en:"Silver",      symbol:"XAG/USD", color:"#94A3B8", type:"forex",       unit:"troy oz", base:29   },
-  WTI:         { name:"Minyak",   en:"Crude Oil",   symbol:"WTI",     color:"#818CF8", type:"WTI",         unit:"barrel",  base:78   },
-  COPPER:      { name:"Tembaga",  en:"Copper",      symbol:"COPPER",  color:"#FB923C", type:"COPPER",      unit:"lb",      base:4.2  },
-  NATURAL_GAS: { name:"Gas Alam", en:"Natural Gas", symbol:"NATGAS",  color:"#34D399", type:"NATURAL_GAS", unit:"MMBtu",   base:2.5  },
+  XAU:         { name:"Emas",     en:"Gold",        symbol:"XAU/USD",  color:"#F59E0B", tdSymbol:"XAU/USD",  unit:"troy oz", base:2350 },
+  XAG:         { name:"Perak",    en:"Silver",      symbol:"XAG/USD",  color:"#94A3B8", tdSymbol:"XAG/USD",  unit:"troy oz", base:29   },
+  WTI:         { name:"Minyak",   en:"Crude Oil",   symbol:"WTI/USD",  color:"#818CF8", tdSymbol:"WTI/USD",  unit:"barrel",  base:78   },
+  COPPER:      { name:"Tembaga",  en:"Copper",      symbol:"XCU/USD",  color:"#FB923C", tdSymbol:"XCU/USD",  unit:"lb",      base:4.2  },
+  NATURAL_GAS: { name:"Gas Alam", en:"Natural Gas", symbol:"XNGAS/USD",color:"#34D399", tdSymbol:"XNGAS/USD",unit:"MMBtu",   base:2.5  },
 };
+
+// ─── Twelve Data API ─────────────────────────────────────────────────────────
+// Free tier: 800 credits/hari, 8 req/menit
+// Daftar simbol komoditas: https://twelvedata.com/commodities
+// Endpoint: GET https://api.twelvedata.com/time_series
+//   ?symbol=XAU/USD&interval=1day&outputsize=120&apikey=YOUR_KEY
+// Response: { status:"ok", values:[{ datetime, open, high, low, close, volume }] }
+const TD_BASE = "https://api.twelvedata.com";
+
+const TIMEFRAMES = [
+  { key:"1D",  label:"Harian",   days:1,   chartDays:30,  term:"short" },
+  { key:"7D",  label:"7 Hari",   days:7,   chartDays:60,  term:"short" },
+  { key:"1M",  label:"Bulanan",  days:30,  chartDays:120, term:"long"  },
+];
+
 const AUTO_REFRESH_SEC = 60;
 
 // ─── Technical Calculations ───────────────────────────────────────────────────
@@ -111,8 +128,6 @@ function calcSignal(rsi, macdHist, price, ema20, ema50, stochK, stochD, adxVal, 
   let score=0; const reasons=[];
   const isTrending = regime?.regime==="trending";
   const isSideways = regime?.regime==="sideways";
-
-  // RSI — bobot lebih tinggi saat sideways
   if(rsi!=null){
     const w=isSideways?1.5:1;
     if(rsi<30)      { score+=Math.round(3*w); reasons.push(`RSI oversold ${rsi.toFixed(1)} → potensi naik`); }
@@ -121,8 +136,6 @@ function calcSignal(rsi, macdHist, price, ema20, ema50, stochK, stochD, adxVal, 
     else if(rsi>55) { score-=1;               reasons.push(`RSI bearish (${rsi.toFixed(1)})`); }
     else            {                          reasons.push(`RSI netral (${rsi.toFixed(1)})`); }
   }
-
-  // Stochastic — bobot lebih tinggi saat sideways
   if(stochK!=null&&stochD!=null){
     const w=isSideways?1.5:1;
     if(stochK<20&&stochK>stochD)   { score+=Math.round(2*w); reasons.push(`Stoch oversold + bullish crossover K:${stochK.toFixed(1)}`); }
@@ -132,8 +145,6 @@ function calcSignal(rsi, macdHist, price, ema20, ema50, stochK, stochD, adxVal, 
     else if(stochK>stochD)         { score+=1;                  reasons.push(`Stoch crossover bullish (K>D)`); }
     else                           { score-=1;                  reasons.push(`Stoch crossover bearish (K<D)`); }
   }
-
-  // CCI — bobot lebih tinggi saat sideways
   if(cciVal!=null){
     const w=isSideways?1.5:1;
     if(cciVal<-100)  { score+=Math.round(2*w); reasons.push(`CCI oversold (${cciVal.toFixed(0)}) → potensi naik`); }
@@ -141,15 +152,11 @@ function calcSignal(rsi, macdHist, price, ema20, ema50, stochK, stochD, adxVal, 
     else if(cciVal>0)  { score+=1;               reasons.push(`CCI positif (${cciVal.toFixed(0)})`); }
     else               { score-=1;               reasons.push(`CCI negatif (${cciVal.toFixed(0)})`); }
   }
-
-  // MACD — bobot lebih tinggi saat trending
   if(macdHist!=null){
     const w=isTrending?1.5:1;
     if(macdHist>0){ score+=Math.round(2*w); reasons.push("MACD histogram positif → momentum naik"); }
     else          { score-=Math.round(2*w); reasons.push("MACD histogram negatif → momentum turun"); }
   }
-
-  // EMA crossover — bobot lebih tinggi saat trending
   if(ema20&&ema50){
     const w=isTrending?1.5:1;
     if(price>ema20&&ema20>ema50)       { score+=Math.round(2*w); reasons.push("Golden cross EMA20>EMA50, harga di atas keduanya"); }
@@ -157,8 +164,6 @@ function calcSignal(rsi, macdHist, price, ema20, ema50, stochK, stochD, adxVal, 
     else if(price>ema20)               { score+=1;               reasons.push("Harga di atas EMA20"); }
     else                               { score-=1;               reasons.push("Harga di bawah EMA20"); }
   }
-
-  // ADX +DI/-DI — hanya berpengaruh saat ADX kuat (>20)
   if(adxVal!=null&&pdi!=null&&ndi!=null){
     if(adxVal>=25){
       if(pdi>ndi){ score+=2; reasons.push(`ADX ${adxVal.toFixed(1)}: +DI>${ndi.toFixed(1)} tren naik terkonfirmasi`); }
@@ -167,79 +172,99 @@ function calcSignal(rsi, macdHist, price, ema20, ema50, stochK, stochD, adxVal, 
       reasons.push(`ADX ${adxVal.toFixed(1)}: tren lemah, sinyal EMA kurang valid`);
     }
   }
-
-  // News sentiment
   if(newsSentiment==="bullish")  { score+=2; reasons.push("Sentimen berita bullish"); }
   else if(newsSentiment==="bearish"){ score-=2; reasons.push("Sentimen berita bearish"); }
-
   score=Math.max(-12,Math.min(12,score));
   let label,clr,bg;
   if(score>=7)       { label="STRONG BUY";  clr="#10B981"; bg="rgba(16,185,129,0.15)"; }
   else if(score>=3)  { label="BUY";         clr="#34D399"; bg="rgba(52,211,153,0.12)"; }
   else if(score<=-7) { label="STRONG SELL"; clr="#EF4444"; bg="rgba(239,68,68,0.15)"; }
   else if(score<=-3) { label="SELL";        clr="#F87171"; bg="rgba(248,113,113,0.12)"; }
-  else               { label="NEUTRAL";     clr:"#F59E0B"; bg:"rgba(245,158,11,0.12)"; }
+  else               { label="NEUTRAL";     clr="#F59E0B"; bg="rgba(245,158,11,0.12)"; }
   return { label, clr, bg, score, reasons };
 }
 
-// ─── Analysis Generator ───────────────────────────────────────────────────────
-function generateAnalysis(closes, rsiArr, histArr, ema20, ema50, bbArr, adxVal, pdi, ndi, cciVal, stochK, stochD, signal, regime) {
+// ─── Timeframe-Aware Analysis Generator ─────────────────────────────────────
+function generateTimeframeAnalysis(closes, highs, lows, rsiArr, histArr, ema20, ema50, bbArr, adxVal, pdi, ndi, cciVal, stochK, stochD, signal, regime, tfKey) {
   const n=closes.length; if(n<20) return null;
   const last=closes[n-1], prev=closes[n-2];
   const changePct=((last-prev)/prev)*100;
-  const w7=closes[Math.max(0,n-8)], mom7=((last-w7)/w7)*100;
-  const w30=closes[Math.max(0,n-31)], mom30=((last-w30)/w30)*100;
+
+  // Momentum windows berdasarkan timeframe
+  const momWindows = tfKey==="1D" ? [1,5] : tfKey==="7D" ? [7,14] : [30,90];
+  const w0=closes[Math.max(0,n-momWindows[0]-1)], mom0=((last-w0)/w0)*100;
+  const w1=closes[Math.max(0,n-momWindows[1]-1)], mom1=((last-w1)/w1)*100;
+
   const sl20=closes.slice(n-20), mean20=sl20.reduce((a,b)=>a+b,0)/20;
   const vol=Math.sqrt(sl20.reduce((a,b)=>a+(b-mean20)**2,0)/20)/mean20*100;
-  const high5=Math.max(...closes.slice(-5)), low5=Math.min(...closes.slice(-5));
   const bb=bbArr[n-1];
   const bbPct=bb?.upper&&bb?.lower?((last-bb.lower)/(bb.upper-bb.lower)*100):null;
 
+  const momLabel0 = tfKey==="1D"?"1 Hari":tfKey==="7D"?"7 Hari":"30 Hari";
+  const momLabel1 = tfKey==="1D"?"5 Hari":tfKey==="7D"?"14 Hari":"90 Hari";
+
   let narrative=`Harga ${changePct>=0?"naik":"turun"} ${Math.abs(changePct).toFixed(2)}% dari sesi sebelumnya. `;
-  // Tren EMA
   if(ema20[n-1]&&ema50[n-1]){
     if(last>ema20[n-1]&&ema20[n-1]>ema50[n-1]) narrative+="Struktur tren bullish — golden cross EMA20/50 aktif. ";
     else if(last<ema20[n-1]&&ema20[n-1]<ema50[n-1]) narrative+="Struktur tren bearish — death cross EMA20/50 aktif. ";
     else narrative+="Tren EMA belum terkonfirmasi kuat. ";
   }
-  // ADX
   if(adxVal!=null){
-    if(adxVal>=25) narrative+=`Pasar sedang trending kuat (ADX ${adxVal.toFixed(1)}), indikator tren lebih diandalkan. `;
-    else narrative+=`Pasar lemah/sideways (ADX ${adxVal.toFixed(1)}), gunakan osilator (RSI/Stoch/CCI) sebagai acuan. `;
+    if(adxVal>=25) narrative+=`Pasar trending kuat (ADX ${adxVal.toFixed(1)}), indikator tren lebih diandalkan. `;
+    else narrative+=`Pasar lemah/sideways (ADX ${adxVal.toFixed(1)}), gunakan osilator (RSI/Stoch/CCI). `;
   }
-  // BB position
   if(bbPct!=null){
-    if(bbPct>85)     narrative+=`Harga mendekati upper Bollinger Band (BB%: ${bbPct.toFixed(0)}%) — waspadai potensi reversal turun. `;
-    else if(bbPct<15) narrative+=`Harga mendekati lower Bollinger Band (BB%: ${bbPct.toFixed(0)}%) — waspadai potensi reversal naik. `;
+    if(bbPct>85)     narrative+=`Harga mendekati upper BB (${bbPct.toFixed(0)}%) — waspadai reversal turun. `;
+    else if(bbPct<15) narrative+=`Harga mendekati lower BB (${bbPct.toFixed(0)}%) — waspadai reversal naik. `;
   }
-  // CCI
   if(cciVal!=null){
     if(cciVal>100)      narrative+=`CCI overbought (${cciVal.toFixed(0)}) mengonfirmasi tekanan jual. `;
     else if(cciVal<-100) narrative+=`CCI oversold (${cciVal.toFixed(0)}) mengonfirmasi potensi naik. `;
   }
-  // Momentum
-  if(mom7>2)       narrative+=`Momentum 7 hari positif (+${mom7.toFixed(1)}%), minat beli meningkat.`;
-  else if(mom7<-2) narrative+=`Momentum 7 hari negatif (${mom7.toFixed(1)}%), tekanan jual dominan.`;
-  else             narrative+=`Momentum 7 hari netral (${mom7>0?"+":""}${mom7.toFixed(1)}%), pasar konsolidasi.`;
+  if(mom0>2)       narrative+=`Momentum ${momLabel0} positif (+${mom0.toFixed(1)}%), minat beli meningkat.`;
+  else if(mom0<-2) narrative+=`Momentum ${momLabel0} negatif (${mom0.toFixed(1)}%), tekanan jual dominan.`;
+  else             narrative+=`Momentum ${momLabel0} netral (${mom0>0?"+":""}${mom0.toFixed(1)}%), konsolidasi.`;
 
-  let verdict="", verdictClr="";
+  // Kesimpulan jangka pendek
+  let shortConclusion="", shortClr="#F59E0B";
   if(signal){
     const s=signal.score;
-    if(s>=7)       { verdict=`🟢 Kondisi teknikal sangat bullish (skor +${s}/12). Beberapa indikator serentak mendukung kenaikan${regime?.regime==="trending"?" dalam pasar trending":" meski pasar sideways"}. Pantau EMA20 sebagai level support entry.`; verdictClr=signal.clr; }
-    else if(s>=3)  { verdict=`🟡 Bias teknikal bullish (skor +${s}/12). ${regime?.regime==="sideways"?"Fokus pada RSI/Stoch/CCI untuk timing entry di support.":"Konfirmasi volume sebelum entry."}` ; verdictClr=signal.clr; }
-    else if(s<=-7) { verdict=`🔴 Tekanan jual dominan (skor ${s}/12). Potensi penurunan lanjutan. Tunggu reversal signal (RSI<30, Stoch crossover bullish, CCI<-100) sebelum masuk.`; verdictClr=signal.clr; }
-    else if(s<=-3) { verdict=`🟠 Bias teknikal bearish (skor ${s}/12). ${regime?.regime==="sideways"?"Tunggu RSI/Stoch/CCI oversold untuk entry beli.":"Perhatikan support EMA50."}`; verdictClr=signal.clr; }
-    else           { verdict=`⚪ Pasar konsolidasi (skor ${s}/12). Sinyal saling bertentangan — tunggu breakout dari Bollinger Band atau konfirmasi ADX>25 untuk masuk posisi.`; verdictClr:"#F59E0B"; }
+    if(s>=7)       { shortConclusion=`🟢 Teknikal sangat bullish (skor +${s}/12). Entry buy di pullback ke EMA20. Stop loss di bawah EMA50. Target BB Upper.`; shortClr="#10B981"; }
+    else if(s>=3)  { shortConclusion=`🟡 Bias bullish (skor +${s}/12). Tunggu konfirmasi RSI >50 atau Stoch crossover sebelum entry.`; shortClr="#34D399"; }
+    else if(s<=-7) { shortConclusion=`🔴 Tekanan jual dominan (skor ${s}/12). Hindari buy. Tunggu RSI <30 + Stoch oversold + CCI <-100 sebelum entry.`; shortClr="#EF4444"; }
+    else if(s<=-3) { shortConclusion=`🟠 Bias bearish (skor ${s}/12). Waspadai penurunan lanjutan. Pantau support EMA50.`; shortClr="#F87171"; }
+    else           { shortConclusion=`⚪ Pasar konsolidasi (skor ${s}/12). Tunggu breakout Bollinger Band dengan volume atau ADX >25 untuk konfirmasi arah.`; shortClr="#F59E0B"; }
+  }
+
+  // Kesimpulan jangka panjang (berdasarkan momentum lebih panjang)
+  let longConclusion="", longClr="#F59E0B";
+  const trend = mom1;
+  if(ema20[n-1]&&ema50[n-1]){
+    if(last>ema20[n-1]&&ema20[n-1]>ema50[n-1]&&trend>0){
+      longConclusion=`📈 Tren jangka panjang bullish. Momentum ${momLabel1} positif (+${trend.toFixed(1)}%). Struktur golden cross solid — hold atau akumulasi di koreksi.`; longClr="#10B981";
+    } else if(last<ema20[n-1]&&ema20[n-1]<ema50[n-1]&&trend<0){
+      longConclusion=`📉 Tren jangka panjang bearish. Momentum ${momLabel1} negatif (${trend.toFixed(1)}%). Death cross aktif — hindari akumulasi, tunggu reversal konfirmasi.`; longClr="#EF4444";
+    } else if(trend>3){
+      longConclusion=`🟡 Momentum ${momLabel1} positif (+${trend.toFixed(1)}%) namun EMA belum golden cross. Tren pemulihan terbentuk — pantau EMA20 menembus EMA50 sebagai sinyal masuk.`; longClr="#F59E0B";
+    } else if(trend<-3){
+      longConclusion=`🟠 Momentum ${momLabel1} negatif (${trend.toFixed(1)}%) dengan EMA masih mixed. Bias turun jangka menengah — tunggu stabilisasi di support kuat.`; longClr="#FB923C";
+    } else {
+      longConclusion=`⚪ Tren jangka panjang netral. Momentum ${momLabel1} (${trend>=0?"+":""}${trend.toFixed(1)}%) menunjukkan akumulasi. Harga berpotensi breakout dari konsolidasi — pantau volume.`; longClr="#94A3B8";
+    }
+  } else {
+    longConclusion=`⚪ Data belum cukup untuk analisis jangka panjang. Pantau EMA20 vs EMA50 sebagai acuan tren utama.`; longClr="#475569";
   }
 
   return {
     stats:[
-      { l:"Momentum 7H",    v:`${mom7>=0?"+":""}${mom7.toFixed(2)}%`,  c:mom7>=0?"#10B981":"#EF4444" },
-      { l:"Momentum 30H",   v:`${mom30>=0?"+":""}${mom30.toFixed(2)}%`, c:mom30>=0?"#10B981":"#EF4444" },
-      { l:"Volatilitas 20H", v:`${vol.toFixed(2)}%`,                   c:vol>3?"#EF4444":vol>1.5?"#F59E0B":"#10B981" },
-      { l:"BB Position",    v:bbPct!=null?`${bbPct.toFixed(0)}%`:"—",  c:bbPct>80?"#EF4444":bbPct<20?"#10B981":"#94A3B8" },
+      { l:`Mom. ${momLabel0}`,    v:`${mom0>=0?"+":""}${mom0.toFixed(2)}%`,  c:mom0>=0?"#10B981":"#EF4444" },
+      { l:`Mom. ${momLabel1}`,    v:`${mom1>=0?"+":""}${mom1.toFixed(2)}%`,  c:mom1>=0?"#10B981":"#EF4444" },
+      { l:"Volatilitas 20H",      v:`${vol.toFixed(2)}%`,                    c:vol>3?"#EF4444":vol>1.5?"#F59E0B":"#10B981" },
+      { l:"BB Position",          v:bbPct!=null?`${bbPct.toFixed(0)}%`:"—",  c:bbPct>80?"#EF4444":bbPct<20?"#10B981":"#94A3B8" },
     ],
-    narrative, verdict, verdictClr
+    narrative,
+    shortConclusion, shortClr,
+    longConclusion, longClr,
   };
 }
 
@@ -294,7 +319,7 @@ function RSIGauge({ value }) {
 
 function ADXBar({ adx, pdi, ndi }) {
   const maxVal=Math.max(adx??0,pdi??0,ndi??0,60);
-  const Bar=({val,clr,label})=>(
+  const BarItem=({val,clr,label})=>(
     <div style={{marginBottom:7}}>
       <div style={{display:"flex",justifyContent:"space-between",marginBottom:3,fontSize:10}}>
         <span style={{color:"#475569"}}>{label}</span>
@@ -306,15 +331,14 @@ function ADXBar({ adx, pdi, ndi }) {
     </div>
   );
   return (<div>
-    <Bar val={adx} clr={adx>=25?"#10B981":adx>=18?"#F59E0B":"#818CF8"} label="ADX (kekuatan tren)"/>
-    <Bar val={pdi} clr="#10B981" label="+DI (tekanan beli)"/>
-    <Bar val={ndi} clr="#EF4444" label="-DI (tekanan jual)"/>
+    <BarItem val={adx} clr={adx>=25?"#10B981":adx>=18?"#F59E0B":"#818CF8"} label="ADX (kekuatan tren)"/>
+    <BarItem val={pdi} clr="#10B981" label="+DI (tekanan beli)"/>
+    <BarItem val={ndi} clr="#EF4444" label="-DI (tekanan jual)"/>
   </div>);
 }
 
-function OscGauge({ value, min=-200, max=200, label, zones }) {
+function OscGauge({ value, min=-200, max=200, label }) {
   const pct=Math.max(0,Math.min(1,(value-min)/(max-min)));
-  const defZones=zones||[{from:min,to:min*0.5,clr:"#10B981"},{from:min*0.5,to:max*0.5,clr:"#475569"},{from:max*0.5,to:max,clr:"#EF4444"}];
   return (
     <div style={{marginBottom:8}}>
       <div style={{display:"flex",justifyContent:"space-between",marginBottom:4,fontSize:10}}>
@@ -361,7 +385,8 @@ export default function CommodityDashboard() {
   const [newsData,setNewsData]=useState({});
   const [newsLoading,setNewsLoading]=useState(false);
   const [activeChart,setActiveChart]=useState("price");
-  const [activeSide,setActiveSide]=useState("signal"); // "signal"|"rr"
+  const [activeSide,setActiveSide]=useState("signal");
+  const [timeframe,setTimeframe]=useState("7D");
   const [lastUpdate,setLastUpdate]=useState(null);
   const [countdown,setCountdown]=useState(AUTO_REFRESH_SEC);
   const [autoOn,setAutoOn]=useState(false);
@@ -371,22 +396,24 @@ export default function CommodityDashboard() {
   useEffect(()=>{avRef.current=avKey;},[avKey]);
   useEffect(()=>{demoRef.current=demoMode;},[demoMode]);
 
-  // ─── Derived data ──────────────────────────────────────────────────────────
   const raw=priceData[selected]||[];
-  const closes=raw.map(d=>d.close);
-  const highs=raw.map(d=>d.high||d.close*1.005);
-  const lows=raw.map(d=>d.low||d.close*0.995);
-  const n=closes.length;
-  const ema20=calcSMA(closes,20); // using SMA for display, label as EMA for simplicity
-  const ema50=calcSMA(closes,50);
-  const rsiArr=calcRSI(closes,14);
-  const {macd:macdArr,sig:sigArr,hist:histArr}=calcMACD(closes);
-  const bbArr=calcBB(closes,20);
-  const {k:stochK,d:stochD}=calcStochastic(highs,lows,closes,14,3);
-  const {adx:adxArr,pdi:pdiArr,ndi:ndiArr}=calcADX(highs,lows,closes,14);
-  const cciArr=calcCCI(highs,lows,closes,20);
+  const allCloses=raw.map(d=>d.close);
+  const allHighs=raw.map(d=>d.high||d.close*1.005);
+  const allLows=raw.map(d=>d.low||d.close*0.995);
+  const n=allCloses.length;
+
+  // Indicators on full data
+  const ema20=calcSMA(allCloses,20);
+  const ema50=calcSMA(allCloses,50);
+  const rsiArr=calcRSI(allCloses,14);
+  const {macd:macdArr,sig:sigArr,hist:histArr}=calcMACD(allCloses);
+  const bbArr=calcBB(allCloses,20);
+  const {k:stochK,d:stochD}=calcStochastic(allHighs,allLows,allCloses,14,3);
+  const {adx:adxArr,pdi:pdiArr,ndi:ndiArr}=calcADX(allHighs,allLows,allCloses,14);
+  const cciArr=calcCCI(allHighs,allLows,allCloses,20);
+
   const comm=COMMODITIES[selected];
-  const last=closes[n-1]??0, prev=closes[n-2]??last;
+  const last=allCloses[n-1]??0, prev=allCloses[n-2]??last;
   const change=last-prev, changePct=prev?(change/prev)*100:0;
   const curRSI=rsiArr[n-1], curHist=histArr[n-1], curSig=sigArr[n-1], curMACD=macdArr[n-1];
   const curEMA20=ema20[n-1], curEMA50=ema50[n-1];
@@ -396,32 +423,38 @@ export default function CommodityDashboard() {
   const newsSentiment=newsData[selected]?.sentiment;
   const regime=detectRegime(curADX);
   const signal=n>20?calcSignal(curRSI,curHist,last,curEMA20,curEMA50,curStochK,curStochD,curADX,curPDI,curNDI,curCCI,newsSentiment,regime):null;
-  const analysis=n>20?generateAnalysis(closes,rsiArr,histArr,ema20,ema50,bbArr,curADX,curPDI,curNDI,curCCI,curStochK,curStochD,signal,regime):null;
-  const rr=n>20?calcRiskReward(last,bbArr,adxArr,closes):null;
 
-  const slice60=raw.slice(-60), off=n-60;
-  const chartData=slice60.map((d,i)=>({ date:fmtDate(d.date), close:d.close, ema20:ema20[off+i]??null, ema50:ema50[off+i]??null, bb_upper:bbArr[off+i]?.upper??null, bb_lower:bbArr[off+i]?.lower??null }));
-  const rsiChart=slice60.map((d,i)=>({ date:fmtDate(d.date), rsi:rsiArr[off+i]??null, stochK:stochK[off+i]??null, stochD:stochD[off+i]??null }));
-  const macdChart=slice60.map((d,i)=>({ date:fmtDate(d.date), macd:macdArr[off+i]??null, sig:sigArr[off+i]??null, hist:histArr[off+i]??null }));
-  const adxChart=slice60.map((d,i)=>({ date:fmtDate(d.date), adx:adxArr[off+i]??null, pdi:pdiArr[off+i]??null, ndi:ndiArr[off+i]??null, cci:cciArr[off+i]??null }));
+  // Chart slicing based on timeframe
+  const tf=TIMEFRAMES.find(t=>t.key===timeframe)||TIMEFRAMES[1];
+  const chartDays=tf.chartDays;
+  const slice=raw.slice(-chartDays);
+  const off=n-chartDays;
+  const chartData=slice.map((d,i)=>({ date:fmtDate(d.date), close:d.close, ema20:ema20[off+i]??null, ema50:ema50[off+i]??null, bb_upper:bbArr[off+i]?.upper??null, bb_lower:bbArr[off+i]?.lower??null }));
+  const rsiChart=slice.map((d,i)=>({ date:fmtDate(d.date), rsi:rsiArr[off+i]??null, stochK:stochK[off+i]??null, stochD:stochD[off+i]??null }));
+  const macdChart=slice.map((d,i)=>({ date:fmtDate(d.date), macd:macdArr[off+i]??null, sig:sigArr[off+i]??null, hist:histArr[off+i]??null }));
+  const adxChart=slice.map((d,i)=>({ date:fmtDate(d.date), adx:adxArr[off+i]??null, pdi:pdiArr[off+i]??null, ndi:ndiArr[off+i]??null, cci:cciArr[off+i]??null }));
 
-  // ─── Fetch ─────────────────────────────────────────────────────────────────
+  const analysis=n>20?generateTimeframeAnalysis(allCloses,allHighs,allLows,rsiArr,histArr,ema20,ema50,bbArr,curADX,curPDI,curNDI,curCCI,curStochK,curStochD,signal,regime,timeframe):null;
+  const rr=n>20?calcRiskReward(last,bbArr,adxArr,allCloses):null;
+
   const fetchPrice=useCallback(async(key,silent=false)=>{
     if(loadingRef.current[key]) return;
     loadingRef.current[key]=true;
     if(!silent) setLoading(p=>({...p,[key]:true}));
     try {
       if(demoRef.current||!avRef.current) throw new Error("demo");
-      const c=COMMODITIES[key]; let data=[];
-      if(c.type==="forex"){
-        const j=await(await fetch(`https://www.alphavantage.co/query?function=FX_DAILY&from_symbol=${key}&to_symbol=USD&outputsize=full&apikey=${avRef.current}`)).json();
-        const s=j["Time Series FX (Daily)"]; if(!s) throw new Error("no series");
-        data=Object.entries(s).map(([date,v])=>({ date, close:+v["4. close"], high:+v["2. high"], low:+v["3. low"] })).sort((a,b)=>a.date.localeCompare(b.date)).slice(-120);
-      } else {
-        const j=await(await fetch(`https://www.alphavantage.co/query?function=${c.type}&interval=daily&apikey=${avRef.current}`)).json();
-        if(!j.data) throw new Error("no data");
-        data=j.data.filter(d=>d.value!==".").map(d=>({ date:d.date, close:+d.value, high:+d.value*1.005, low:+d.value*0.995 })).slice(-120);
-      }
+      const c=COMMODITIES[key];
+      // Twelve Data — time_series endpoint, data sesuai TradingView/Investing.com
+      const url=`${TD_BASE}/time_series?symbol=${encodeURIComponent(c.tdSymbol)}&interval=1day&outputsize=120&apikey=${avRef.current}`;
+      const j=await(await fetch(url)).json();
+      if(j.status!=="ok"||!j.values?.length) throw new Error(j.message||"no data");
+      // Twelve Data mengembalikan data terbaru duluan → reverse agar cronologis
+      const data=[...j.values].reverse().map(d=>({
+        date:d.datetime.slice(0,10),
+        close:+d.close,
+        high:+d.high,
+        low:+d.low
+      }));
       setPriceData(p=>({...p,[key]:data}));
     } catch { setPriceData(p=>({...p,[key]:mockData(COMMODITIES[key].base)})); }
     finally { loadingRef.current[key]=false; if(!silent) setLoading(p=>({...p,[key]:false})); setLastUpdate(new Date()); }
@@ -455,7 +488,6 @@ export default function CommodityDashboard() {
     finally { setNewsLoading(false); }
   }
 
-  // ─── Styles ────────────────────────────────────────────────────────────────
   const S={
     app:{minHeight:"100vh",background:"#060910",color:"#c8d6e8",fontFamily:"'IBM Plex Sans','Helvetica Neue',sans-serif",fontSize:13},
     hdr:{background:"#090d18",borderBottom:"1px solid #141e35",padding:"11px 18px",display:"flex",alignItems:"center",gap:12,justifyContent:"space-between",position:"sticky",top:0,zIndex:100},
@@ -472,12 +504,15 @@ export default function CommodityDashboard() {
     ch:(p)=>({color:p?"#10B981":"#EF4444",fontSize:12,fontWeight:600,marginLeft:8}),
     sig:(c,bg)=>({background:bg,border:`1px solid ${c}`,borderRadius:8,padding:"11px 13px",textAlign:"center"}),
     btn:(a,ac="#F59E0B")=>({padding:"6px 12px",fontSize:11,fontWeight:600,background:a?ac:"#0c1020",color:a?"#000":"#6080a0",border:`1px solid ${a?ac:"#141e35"}`,borderRadius:6,cursor:"pointer",transition:"all .15s",fontFamily:"inherit"}),
+    tfBtn:(a,clr="#F59E0B")=>({padding:"5px 14px",fontSize:11,fontWeight:a?700:500,background:a?`${clr}22`:"transparent",color:a?clr:"#3d5070",border:`1px solid ${a?clr+"55":"#141e35"}`,borderRadius:6,cursor:"pointer",transition:"all .15s",fontFamily:"monospace",letterSpacing:".04em"}),
     input:{background:"#060910",border:"1px solid #141e35",borderRadius:6,color:"#c8d6e8",padding:"6px 10px",fontSize:11,fontFamily:"monospace",outline:"none",width:200},
     row:{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"4px 0",borderBottom:"1px solid #0a0e1a"},
+    conclusionBox:(clr)=>({background:`${clr}0d`,border:`1px solid ${clr}33`,borderLeft:`3px solid ${clr}`,padding:"10px 13px",borderRadius:"0 8px 8px 0",marginBottom:8}),
   };
 
   const news=newsData[selected];
   const CHARTS=["price","rsi+stoch","macd","adx+cci"];
+  const xInterval = timeframe==="1D"?2:timeframe==="7D"?6:12;
 
   return (
     <div style={S.app}>
@@ -497,13 +532,12 @@ export default function CommodityDashboard() {
           <span style={{fontFamily:"monospace",fontWeight:700,color:countdown<=10?"#EF4444":"#6080a0"}}>{countdown}s</span>
         </div>}
         <div style={{display:"flex",gap:5,alignItems:"center",flexWrap:"wrap"}}>
-          <input style={S.input} type="password" placeholder="Alpha Vantage API Key" value={keyInput}
-            onChange={e=>setKeyInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&(setAvKey(keyInput),setPriceData({}))}/>
+          <input style={S.input} type="password" placeholder="Twelve Data API Key (free)" value={keyInput}
+            onChange={e=>setKeyInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&(setAvKey(keyInput),setPriceData({}))}
+            title="Daftar gratis: twelvedata.com — 800 req/hari, data akurat sesuai TradingView"/>
           <button style={S.btn(!!avKey)} onClick={()=>{setAvKey(keyInput);setPriceData({});}}>Set Key</button>
           <button style={S.btn(demoMode)} onClick={()=>{setDemoMode(!demoMode);setPriceData({});stopAuto();}}>🎮 {demoMode?"Real":"Demo"}</button>
-          <button style={S.btn(autoOn,"#10B981")} onClick={()=>autoOn?stopAuto():startAuto()}>
-            {autoOn?"⏸ Stop":"▶ Auto 60s"}
-          </button>
+          <button style={S.btn(autoOn,"#10B981")} onClick={()=>autoOn?stopAuto():startAuto()}>{autoOn?"⏸ Stop":"▶ Auto 60s"}</button>
           <button style={S.btn(false)} onClick={()=>{setPriceData({});fetchPrice(selected);}}>↻</button>
         </div>
       </div>
@@ -556,6 +590,27 @@ export default function CommodityDashboard() {
             <div style={{fontSize:10,color:"#3d5070",textAlign:"right"}}>Gunakan: <span style={{color:regime.clr,fontWeight:600}}>{regime.indicators}</span></div>
           </div>
 
+          {/* ─── TIMEFRAME SELECTOR ─── */}
+          <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:12}}>
+            <span style={{fontSize:9,color:"#3d5070",textTransform:"uppercase",letterSpacing:".1em",fontWeight:600}}>Timeframe</span>
+            <div style={{display:"flex",gap:4,background:"#0a0e18",border:"1px solid #141e35",borderRadius:8,padding:3}}>
+              {TIMEFRAMES.map(t=>(
+                <button key={t.key} style={{
+                  padding:"4px 14px",fontSize:11,fontWeight:timeframe===t.key?700:500,
+                  background:timeframe===t.key?`${comm.color}22`:"transparent",
+                  color:timeframe===t.key?comm.color:"#3d5070",
+                  border:`1px solid ${timeframe===t.key?comm.color+"55":"transparent"}`,
+                  borderRadius:6,cursor:"pointer",transition:"all .18s",fontFamily:"monospace"
+                }} onClick={()=>setTimeframe(t.key)}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div style={{fontSize:9,color:"#253450",fontFamily:"monospace"}}>
+              Chart: {chartDays} hari terakhir
+            </div>
+          </div>
+
           {/* Chart Tabs */}
           <div style={{display:"flex",gap:4,marginBottom:12,flexWrap:"wrap"}}>
             {CHARTS.map(t=>(
@@ -566,12 +621,12 @@ export default function CommodityDashboard() {
           {/* PRICE CHART */}
           {activeChart==="price"&&(
             <div style={{...S.card,padding:"13px 6px 8px",marginBottom:13}}>
-              <div style={{fontSize:9,color:"#2d3f5a",marginBottom:8,paddingLeft:6}}>Harga · EMA20 · EMA50 · Bollinger Bands — 60 hari</div>
+              <div style={{fontSize:9,color:"#2d3f5a",marginBottom:8,paddingLeft:6}}>Harga · EMA20 · EMA50 · Bollinger Bands — {chartDays} hari</div>
               <ResponsiveContainer width="100%" height={240}>
                 <ComposedChart data={chartData} margin={{top:4,right:6,bottom:0,left:6}}>
                   <defs><linearGradient id="pg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={comm.color} stopOpacity={0.22}/><stop offset="100%" stopColor={comm.color} stopOpacity={0.01}/></linearGradient></defs>
                   <CartesianGrid strokeDasharray="2 4" stroke="#0d1525" vertical={false}/>
-                  <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={9}/>
+                  <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={xInterval}/>
                   <YAxis domain={["auto","auto"]} tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} width={68} tickFormatter={v=>fmt(v,last>100?0:3)}/>
                   <Tooltip content={<PriceTip/>}/>
                   <Area type="monotone" dataKey="bb_upper" fill="transparent" stroke="#1e2d44" strokeDasharray="2 3" strokeWidth={1} name="BB Upper" dot={false}/>
@@ -598,7 +653,7 @@ export default function CommodityDashboard() {
                   <ComposedChart data={rsiChart} margin={{top:4,right:6,bottom:0,left:6}}>
                     <defs><linearGradient id="rg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#F59E0B" stopOpacity={0.18}/><stop offset="100%" stopColor="#F59E0B" stopOpacity={0}/></linearGradient></defs>
                     <CartesianGrid strokeDasharray="2 4" stroke="#0d1525" vertical={false}/>
-                    <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={9}/>
+                    <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={xInterval}/>
                     <YAxis domain={[0,100]} tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} width={25}/>
                     <Tooltip content={({active,payload})=>active&&payload?.length?<div style={{background:"#090d18",border:"1px solid #141e35",borderRadius:7,padding:"6px 10px",fontSize:10,fontFamily:"monospace"}}>{payload.map(p=><div key={p.name} style={{color:p.color}}>{p.name}: {p.value?.toFixed(2)}</div>)}</div>:null}/>
                     <ReferenceLine y={70} stroke="#EF4444" strokeDasharray="2 3" strokeWidth={1} label={{value:"70",position:"insideTopRight",fill:"#EF4444",fontSize:8}}/>
@@ -612,7 +667,7 @@ export default function CommodityDashboard() {
                 <ResponsiveContainer width="100%" height={110}>
                   <ComposedChart data={rsiChart} margin={{top:4,right:6,bottom:0,left:6}}>
                     <CartesianGrid strokeDasharray="2 4" stroke="#0d1525" vertical={false}/>
-                    <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={9}/>
+                    <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={xInterval}/>
                     <YAxis domain={[0,100]} tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} width={25}/>
                     <Tooltip content={({active,payload})=>active&&payload?.length?<div style={{background:"#090d18",border:"1px solid #141e35",borderRadius:7,padding:"6px 10px",fontSize:10,fontFamily:"monospace"}}>{payload.map(p=><div key={p.name} style={{color:p.color}}>{p.name}: {p.value?.toFixed(2)}</div>)}</div>:null}/>
                     <ReferenceLine y={80} stroke="#EF4444" strokeDasharray="2 3" strokeWidth={1}/>
@@ -621,11 +676,6 @@ export default function CommodityDashboard() {
                     <Line type="monotone" dataKey="stochD" stroke="#F59E0B" strokeWidth={1.2} dot={false} name="%D" strokeDasharray="3 2"/>
                   </ComposedChart>
                 </ResponsiveContainer>
-                <div style={{display:"flex",gap:12,paddingLeft:8,marginTop:6}}>
-                  {[["#818CF8","%K (Fast)"],["#F59E0B","%D (Signal)"]].map(([c,l])=>(
-                    <div key={l} style={{display:"flex",alignItems:"center",gap:4,fontSize:9,color:"#3d5070"}}><div style={{width:12,height:2,background:c}}/>{l}</div>
-                  ))}
-                </div>
               </div>
             </div>
           )}
@@ -637,7 +687,7 @@ export default function CommodityDashboard() {
               <ResponsiveContainer width="100%" height={240}>
                 <ComposedChart data={macdChart} margin={{top:4,right:6,bottom:0,left:6}}>
                   <CartesianGrid strokeDasharray="2 4" stroke="#0d1525" vertical={false}/>
-                  <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={9}/>
+                  <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={xInterval}/>
                   <YAxis tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} width={55}/>
                   <Tooltip content={({active,payload})=>active&&payload?.length?<div style={{background:"#090d18",border:"1px solid #141e35",borderRadius:7,padding:"6px 10px",fontSize:10,fontFamily:"monospace"}}>{payload.map(p=><div key={p.name} style={{color:p.color}}>{p.name}: {p.value?.toFixed(4)}</div>)}</div>:null}/>
                   <ReferenceLine y={0} stroke="#1e2d44" strokeWidth={1}/>
@@ -657,7 +707,7 @@ export default function CommodityDashboard() {
                 <ResponsiveContainer width="100%" height={120}>
                   <ComposedChart data={adxChart} margin={{top:4,right:6,bottom:0,left:6}}>
                     <CartesianGrid strokeDasharray="2 4" stroke="#0d1525" vertical={false}/>
-                    <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={9}/>
+                    <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={xInterval}/>
                     <YAxis domain={[0,"auto"]} tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} width={25}/>
                     <Tooltip content={({active,payload})=>active&&payload?.length?<div style={{background:"#090d18",border:"1px solid #141e35",borderRadius:7,padding:"6px 10px",fontSize:10,fontFamily:"monospace"}}>{payload.map(p=><div key={p.name} style={{color:p.color}}>{p.name}: {p.value?.toFixed(2)}</div>)}</div>:null}/>
                     <ReferenceLine y={25} stroke="#10B981" strokeDasharray="2 3" strokeWidth={1} label={{value:"25 Trending",position:"insideTopRight",fill:"#10B981",fontSize:8}}/>
@@ -674,7 +724,7 @@ export default function CommodityDashboard() {
                   <ComposedChart data={adxChart} margin={{top:4,right:6,bottom:0,left:6}}>
                     <defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#818CF8" stopOpacity={0.15}/><stop offset="100%" stopColor="#818CF8" stopOpacity={0}/></linearGradient></defs>
                     <CartesianGrid strokeDasharray="2 4" stroke="#0d1525" vertical={false}/>
-                    <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={9}/>
+                    <XAxis dataKey="date" tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} interval={xInterval}/>
                     <YAxis tick={{fill:"#253450",fontSize:9}} tickLine={false} axisLine={false} width={35}/>
                     <Tooltip content={({active,payload})=>active&&payload?.length?<div style={{background:"#090d18",border:"1px solid #141e35",borderRadius:7,padding:"6px 10px",fontSize:10,fontFamily:"monospace"}}>CCI: {payload[0]?.value?.toFixed(2)}</div>:null}/>
                     <ReferenceLine y={100}  stroke="#EF4444" strokeDasharray="2 3" strokeWidth={1} label={{value:"+100",position:"insideTopRight",fill:"#EF4444",fontSize:8}}/>
@@ -687,13 +737,15 @@ export default function CommodityDashboard() {
             </div>
           )}
 
-          {/* ANALISIS SINGKAT */}
+          {/* ─── ANALISIS SINGKAT + DUAL CONCLUSIONS ─── */}
           {analysis&&(
             <div style={{...S.card,marginBottom:13}}>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-                <div style={S.lbl}>🧠 Analisis Singkat</div>
+                <div style={S.lbl}>🧠 Analisis — {tf.label}</div>
                 {lastUpdate&&<div style={{fontSize:9,color:"#253450",fontFamily:"monospace"}}>{lastUpdate.toLocaleTimeString("id-ID")}</div>}
               </div>
+
+              {/* Stats Grid */}
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:7,marginBottom:11}}>
                 {analysis.stats.map(s=>(
                   <div key={s.l} style={{background:"#070a14",border:"1px solid #0d1525",borderRadius:7,padding:"8px 10px"}}>
@@ -702,13 +754,33 @@ export default function CommodityDashboard() {
                   </div>
                 ))}
               </div>
-              <p style={{color:"#5a7090",lineHeight:1.7,fontSize:11.5,marginBottom:11}}>{analysis.narrative}</p>
-              {analysis.verdict&&(
-                <div style={{background:"rgba(0,0,0,0.25)",borderLeft:`3px solid ${analysis.verdictClr}`,padding:"9px 13px",borderRadius:"0 7px 7px 0"}}>
-                  <div style={{fontSize:8,textTransform:"uppercase",letterSpacing:".12em",color:analysis.verdictClr,marginBottom:4,fontWeight:700}}>Kesimpulan</div>
-                  <p style={{fontSize:11.5,color:"#7090b0",lineHeight:1.65,margin:0}}>{analysis.verdict}</p>
+
+              {/* Narrative */}
+              <p style={{color:"#5a7090",lineHeight:1.7,fontSize:11.5,marginBottom:13}}>{analysis.narrative}</p>
+
+              {/* ─── SHORT-TERM CONCLUSION ─── */}
+              <div style={{marginBottom:4}}>
+                <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:6}}>
+                  <div style={{width:2,height:14,background:analysis.shortClr,borderRadius:2}}/>
+                  <span style={{fontSize:9,color:analysis.shortClr,textTransform:"uppercase",letterSpacing:".14em",fontWeight:700}}>⚡ Kesimpulan Jangka Pendek</span>
+                  <span style={{fontSize:9,color:"#253450",fontFamily:"monospace"}}>({tf.label})</span>
                 </div>
-              )}
+                <div style={S.conclusionBox(analysis.shortClr)}>
+                  <p style={{fontSize:11.5,color:"#7090b0",lineHeight:1.65,margin:0}}>{analysis.shortConclusion}</p>
+                </div>
+              </div>
+
+              {/* ─── LONG-TERM CONCLUSION ─── */}
+              <div>
+                <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:6}}>
+                  <div style={{width:2,height:14,background:analysis.longClr,borderRadius:2}}/>
+                  <span style={{fontSize:9,color:analysis.longClr,textTransform:"uppercase",letterSpacing:".14em",fontWeight:700}}>📊 Kesimpulan Jangka Panjang</span>
+                  <span style={{fontSize:9,color:"#253450",fontFamily:"monospace"}}>(tren EMA + momentum)</span>
+                </div>
+                <div style={S.conclusionBox(analysis.longClr)}>
+                  <p style={{fontSize:11.5,color:"#7090b0",lineHeight:1.65,margin:0}}>{analysis.longConclusion}</p>
+                </div>
+              </div>
             </div>
           )}
 
@@ -741,22 +813,36 @@ export default function CommodityDashboard() {
 
         {/* RIGHT PANEL */}
         <div style={S.right}>
-          {/* Side tab */}
           <div style={{display:"flex",gap:4}}>
             <button style={{...S.btn(activeSide==="signal"),flex:1,fontSize:10}} onClick={()=>setActiveSide("signal")}>📊 Signal</button>
             <button style={{...S.btn(activeSide==="rr"),flex:1,fontSize:10}} onClick={()=>setActiveSide("rr")}>🎯 Risk/Reward</button>
           </div>
 
-          {/* SIGNAL PANEL */}
           {activeSide==="signal"&&<>
-            {/* Signal Box */}
+            {/* Signal Box with timeframe label */}
             {signal?(
               <div style={{...S.card,...S.sig(signal.clr,signal.bg)}}>
-                <div style={S.lbl}>Sinyal Gabungan</div>
+                <div style={S.lbl}>Sinyal Gabungan · {tf.label}</div>
                 <div style={{fontFamily:"monospace",fontSize:20,fontWeight:800,letterSpacing:1,color:signal.clr}}>{signal.label}</div>
                 <div style={{fontSize:10,color:"#3d5070",marginTop:2,fontFamily:"monospace"}}>Score: {signal.score>0?"+":""}{signal.score} / ±12</div>
               </div>
             ):<div style={{...S.card,textAlign:"center",color:"#253450",padding:16,fontSize:11}}>Memuat sinyal...</div>}
+
+            {/* Quick timeframe switcher in sidebar */}
+            <div style={{...S.card,padding:"8px 10px"}}>
+              <div style={S.lbl}>Timeframe Aktif</div>
+              <div style={{display:"flex",gap:3}}>
+                {TIMEFRAMES.map(t=>(
+                  <button key={t.key} style={{
+                    flex:1,padding:"5px 0",fontSize:10,fontWeight:timeframe===t.key?700:400,
+                    background:timeframe===t.key?`${comm.color}22`:"transparent",
+                    color:timeframe===t.key?comm.color:"#3d5070",
+                    border:`1px solid ${timeframe===t.key?comm.color+"55":"#141e35"}`,
+                    borderRadius:5,cursor:"pointer",transition:"all .15s",fontFamily:"monospace"
+                  }} onClick={()=>setTimeframe(t.key)}>{t.label}</button>
+                ))}
+              </div>
+            </div>
 
             {/* RSI Gauge */}
             <div style={S.card}>
@@ -770,8 +856,8 @@ export default function CommodityDashboard() {
             {/* Stochastic + CCI */}
             <div style={S.card}>
               <div style={S.lbl}>Stochastic + CCI</div>
-              <OscGauge value={curStochK} min={0} max={100} label="Stochastic %K" zones={[]}/>
-              <OscGauge value={curCCI} min={-200} max={200} label="CCI (20)" zones={[]}/>
+              <OscGauge value={curStochK} min={0} max={100} label="Stochastic %K"/>
+              <OscGauge value={curCCI} min={-200} max={200} label="CCI (20)"/>
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginTop:8}}>
                 {[["Stoch %K",curStochK,curStochK<20?"#10B981":curStochK>80?"#EF4444":"#94A3B8"],
                   ["Stoch %D",curStochD,curStochD<20?"#10B981":curStochD>80?"#EF4444":"#94A3B8"],
@@ -836,6 +922,27 @@ export default function CommodityDashboard() {
               </div>
             )}
 
+            {/* Dual Conclusion in sidebar */}
+            {analysis&&(
+              <div style={S.card}>
+                <div style={S.lbl}>📋 Ringkasan Kesimpulan</div>
+                <div style={{marginBottom:8}}>
+                  <div style={{fontSize:9,color:"#3d5070",marginBottom:5,display:"flex",alignItems:"center",gap:5}}>
+                    <div style={{width:6,height:6,borderRadius:"50%",background:analysis.shortClr}}/>
+                    <span style={{color:analysis.shortClr,fontWeight:700}}>JANGKA PENDEK ({tf.label})</span>
+                  </div>
+                  <div style={{fontSize:10,color:"#5a7090",lineHeight:1.6,paddingLeft:11}}>{analysis.shortConclusion}</div>
+                </div>
+                <div style={{borderTop:"1px solid #0d1525",paddingTop:8}}>
+                  <div style={{fontSize:9,color:"#3d5070",marginBottom:5,display:"flex",alignItems:"center",gap:5}}>
+                    <div style={{width:6,height:6,borderRadius:"50%",background:analysis.longClr}}/>
+                    <span style={{color:analysis.longClr,fontWeight:700}}>JANGKA PANJANG</span>
+                  </div>
+                  <div style={{fontSize:10,color:"#5a7090",lineHeight:1.6,paddingLeft:11}}>{analysis.longConclusion}</div>
+                </div>
+              </div>
+            )}
+
             {news&&(
               <div style={S.card}>
                 <div style={S.lbl}>Sinyal Berita</div>
@@ -868,8 +975,6 @@ export default function CommodityDashboard() {
                 </div>
               ))}
             </div>
-
-            {/* BB-based levels */}
             {rr.bbTarget&&(
               <div style={S.card}>
                 <div style={S.lbl}>Bollinger Band Levels</div>
@@ -884,12 +989,10 @@ export default function CommodityDashboard() {
                 ))}
                 <div style={{marginTop:10,fontSize:10,color:"#3d5070",lineHeight:1.65}}>
                   💡 Saat harga menyentuh BB Lower dan RSI/Stoch/CCI oversold — entry beli dengan stop di bawah BB Lower.<br/>
-                  Saat harga menyentuh BB Upper dan RSI/Stoch/CCI overbought — pertimbangkan ambil profit atau entry jual.
+                  Saat harga menyentuh BB Upper dan RSI/Stoch/CCI overbought — pertimbangkan ambil profit.
                 </div>
               </div>
             )}
-
-            {/* Position Sizing */}
             <div style={S.card}>
               <div style={S.lbl}>📐 Position Sizing Guide</div>
               {[
@@ -904,15 +1007,13 @@ export default function CommodityDashboard() {
                 </div>
               ))}
             </div>
-
-            {/* Winrate Info */}
             <div style={{...S.card,background:"rgba(245,158,11,0.05)",border:"1px solid rgba(245,158,11,0.2)"}}>
               <div style={S.lbl}>📊 Konteks Winrate</div>
               <div style={{fontSize:10,color:"#5a7090",lineHeight:1.75}}>
                 <b style={{color:"#F59E0B"}}>Winrate tinggi ≠ profit tinggi</b><br/>
                 RR 1:2 dengan winrate 40% → tetap profit.<br/>
                 RR 1:1 dengan winrate 60% → tipis.<br/><br/>
-                <b style={{color:regime.clr}}>Kondisi pasar saat ini: {regime.label}</b><br/>
+                <b style={{color:regime.clr}}>Kondisi pasar: {regime.label}</b><br/>
                 {regime.regime==="trending"&&"Trending: ikuti tren, jangan melawan. EMA+MACD+ADX lebih valid."}
                 {regime.regime==="sideways"&&"Sideways: beli di support, jual di resistance. RSI+Stoch+CCI+BB lebih valid."}
                 {regime.regime==="weaktrend"&&"Tren lemah: tunggu konfirmasi kuat atau kurangi ukuran posisi."}
@@ -925,7 +1026,6 @@ export default function CommodityDashboard() {
             <div style={{...S.card,textAlign:"center",color:"#253450",padding:20,fontSize:11}}>Data belum cukup untuk kalkulasi R/R</div>
           )}
 
-          {/* Auto refresh info */}
           <div style={{background:`rgba(16,185,129,${autoOn?0.05:0.02})`,border:`1px solid rgba(16,185,129,${autoOn?0.2:0.08})`,borderRadius:7,padding:"8px 10px"}}>
             <div style={{fontSize:9,color:autoOn?"#10B981":"#3d5070",fontWeight:700,marginBottom:3}}>
               {autoOn?"✅ Auto-Refresh Aktif":"ℹ️ Auto-Refresh"}
@@ -934,8 +1034,10 @@ export default function CommodityDashboard() {
               {autoOn?`Refresh tiap ${AUTO_REFRESH_SEC}s · Sisa: ${countdown}s`:"Klik '▶ Auto 60s' untuk refresh otomatis."}
             </div>
           </div>
-
-          <div style={{fontSize:9,color:"#141e35",lineHeight:1.7}}>⚠️ Hanya referensi edukasi. Bukan saran investasi. Lakukan riset mandiri sebelum trading.</div>
+          <div style={{fontSize:9,color:"#1e2d44",lineHeight:1.7}}>
+            📡 Data: <a href="https://twelvedata.com" target="_blank" rel="noreferrer" style={{color:"#253450"}}>Twelve Data</a> — akurat sesuai TradingView · Free: 800 req/hari<br/>
+            ⚠️ Hanya referensi edukasi. Bukan saran investasi. Lakukan riset mandiri sebelum trading.
+          </div>
         </div>
       </div>
     </div>
